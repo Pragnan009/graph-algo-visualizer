@@ -1,6 +1,7 @@
 # Graph Algorithm Visualizer
 
 An interactive graph algorithm visualizer built with vanilla HTML, CSS, and JavaScript. Create nodes and edges directly on a canvas, switch between directed and undirected graphs, add weights, choose a start and end point, and watch algorithms run step by step.
+[🚀 Live Demo](https://graph-algo-visualizer-3q8f.netlify.app/)
 
 ## Features
 
