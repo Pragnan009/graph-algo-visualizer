@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Graph Algorithm Visualizer</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="toolbar">
+    <div class="tool-group">
+      <button class="tool-btn active" data-mode="add-node">Add Node</button>
+      <button class="tool-btn" data-mode="add-edge">Add Edge</button>
+      <button class="tool-btn" data-mode="move">Move</button>
+      <button class="tool-btn" data-mode="delete">Delete</button>
+      <button class="tool-btn" data-mode="set-endpoints">Start / End</button>
+    </div>
+
+    <div class="tool-group">
+      <div class="segmented-toggle" id="direction-toggle">
+        <button type="button" class="seg-btn" data-value="undirected">Undirected</button>
+        <button type="button" class="seg-btn active" data-value="directed">Directed</button>
+      </div>
+
+      <div class="segmented-toggle" id="weight-toggle">
+        <button type="button" class="seg-btn" data-value="unweighted">Unweighted</button>
+        <button type="button" class="seg-btn active" data-value="weighted">Weighted</button>
+      </div>
+
+      <select id="algorithm-select">
+        <optgroup label="Traversal">
+          <option value="bfs">Breadth-First Search (BFS)</option>
+          <option value="dfs">Depth-First Search (DFS)</option>
+        </optgroup>
+        <optgroup label="Shortest Path">
+          <option value="dijkstra">Dijkstra's Algorithm</option>
+          <option value="bellman-ford">Bellman-Ford</option>
+        </optgroup>
+        <optgroup label="Minimum Spanning Tree">
+          <option value="prim">Prim's MST</option>
+          <option value="kruskal">Kruskal's MST</option>
+        </optgroup>
+      </select>
+
+      <label class="speed-control">
+        Speed
+        <input type="range" id="speed-slider" min="50" max="1000" value="400" />
+      </label>
+
+      <button id="run-btn" class="primary-btn">Run</button>
+      <button id="reset-vis-btn">Reset Path</button>
+      <button id="clear-btn" class="danger-btn">Clear</button>
+    </div>
+  </header>
+
+  <main class="canvas-container">
+    <canvas id="graphCanvas"></canvas>
+  </main>
+
+  <footer id="status-bar">
+    Mode: Add Node — Click anywhere on the canvas to place a node.
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
