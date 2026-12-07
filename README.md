@@ -36,18 +36,6 @@ An interactive graph algorithm visualizer built with vanilla HTML, CSS, and Java
 
 There is no package installation or build step.
 
-### Run locally
-
-```bash
-git clone https://github.com/Pragnan009/graph-algo-visualizer.git
-cd graph-algo-visualizer
-python3 -m http.server 8000
-```
-
-Open <http://localhost:8000> in your browser.
-
-You can also open `index.html` directly in a modern browser.
-
 ## How to Use
 
 1. The **Add Node** tool creates nodes by clicking empty areas of the canvas.
