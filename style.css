@@ -49,6 +49,12 @@ select:hover {
   background-color: #475569;
 }
 
+button:disabled,
+select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .tool-btn.active {
   background-color: #3b82f6;
   border-color: #60a5fa;
@@ -98,6 +104,17 @@ select:hover {
   background-color: #34d399;
 }
 
+.stop-btn {
+  background-color: #f59e0b;
+  border-color: #fbbf24;
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.stop-btn:hover {
+  background-color: #fbbf24;
+}
+
 .danger-btn {
   background-color: #ef4444;
   border-color: #f87171;
@@ -138,20 +155,4 @@ canvas {
   border-top: 1px solid #334155;
   font-size: 0.85rem;
   color: #94a3b8;
-}
-button:disabled,
-select:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.stop-btn {
-  background-color: #f59e0b;
-  border-color: #fbbf24;
-  color: #0f172a;
-  font-weight: 600;
-}
-
-.stop-btn:hover {
-  background-color: #fbbf24;
 }
