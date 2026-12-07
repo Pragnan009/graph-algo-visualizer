@@ -8,6 +8,8 @@ const toolButtons = document.querySelectorAll(".tool-btn");
 const directionToggle = document.getElementById("direction-toggle");
 const weightToggle = document.getElementById("weight-toggle");
 const algorithmSelect = document.getElementById("algorithm-select");
+const speedSlider = document.getElementById("speed-slider");
+const runBtn = document.getElementById("run-btn");
 const resetVisBtn = document.getElementById("reset-vis-btn");
 const clearBtn = document.getElementById("clear-btn");
 
@@ -48,6 +50,10 @@ let draggingNode = null;
 let dragOffset = { x: 0, y: 0 };
 let mousePos = { x: 0, y: 0 };
 
+// Animation Engine State
+let isRunning = false;
+let activeRunId = 0;
+
 const modeMessages = {
   "add-node": "Mode: Add Node — Click empty space to place a node. Double-click any edge to edit its weight.",
   "add-edge": "Mode: Add Edge — Click a source node, then a target node. Press Esc to cancel.",
@@ -55,6 +61,105 @@ const modeMessages = {
   delete: "Mode: Delete — Click any node or edge to remove it.",
   "set-endpoints": "Mode: Start / End — Left-click a node for Start (green), Right-click or Shift+Click for End (red)."
 };
+
+// ==========================================
+// Supporting Data Structures (MinHeap & DSU)
+// ==========================================
+class MinHeap {
+  constructor(compareFn = (a, b) => a.key - b.key) {
+    this.heap = [];
+    this.compare = compareFn;
+  }
+
+  size() {
+    return this.heap.length;
+  }
+
+  isEmpty() {
+    return this.heap.length === 0;
+  }
+
+  push(item) {
+    this.heap.push(item);
+    this._bubbleUp(this.heap.length - 1);
+  }
+
+  pop() {
+    if (this.heap.length === 0) return null;
+    const top = this.heap[0];
+    const last = this.heap.pop();
+    if (this.heap.length > 0) {
+      this.heap[0] = last;
+      this._bubbleDown(0);
+    }
+    return top;
+  }
+
+  _bubbleUp(index) {
+    while (index > 0) {
+      const parent = Math.floor((index - 1) / 2);
+      if (this.compare(this.heap[index], this.heap[parent]) >= 0) break;
+      [this.heap[index], this.heap[parent]] = [this.heap[parent], this.heap[index]];
+      index = parent;
+    }
+  }
+
+  _bubbleDown(index) {
+    const length = this.heap.length;
+    while (true) {
+      let smallest = index;
+      const left = 2 * index + 1;
+      const right = 2 * index + 2;
+
+      if (left < length && this.compare(this.heap[left], this.heap[smallest]) < 0) {
+        smallest = left;
+      }
+      if (right < length && this.compare(this.heap[right], this.heap[smallest]) < 0) {
+        smallest = right;
+      }
+      if (smallest === index) break;
+      [this.heap[index], this.heap[smallest]] = [this.heap[smallest], this.heap[index]];
+      index = smallest;
+    }
+  }
+}
+
+class DisjointSet {
+  constructor(ids) {
+    this.parent = new Map();
+    this.rank = new Map();
+    for (const id of ids) {
+      this.parent.set(id, id);
+      this.rank.set(id, 0);
+    }
+  }
+
+  find(x) {
+    if (this.parent.get(x) !== x) {
+      this.parent.set(x, this.find(this.parent.get(x)));
+    }
+    return this.parent.get(x);
+  }
+
+  union(a, b) {
+    const rootA = this.find(a);
+    const rootB = this.find(b);
+    if (rootA === rootB) return false;
+
+    const rankA = this.rank.get(rootA);
+    const rankB = this.rank.get(rootB);
+
+    if (rankA < rankB) {
+      this.parent.set(rootA, rootB);
+    } else if (rankA > rankB) {
+      this.parent.set(rootB, rootA);
+    } else {
+      this.parent.set(rootB, rootA);
+      this.rank.set(rootA, rankA + 1);
+    }
+    return true;
+  }
+}
 
 // ==========================================
 // Graph Data Structure
@@ -120,6 +225,10 @@ class Graph {
     return this.nodes.find((n) => n.id === id);
   }
 
+  getEdgeById(id) {
+    return this.edges.find((e) => e.id === id);
+  }
+
   removeNode(id) {
     this.nodes = this.nodes.filter((n) => n.id !== id);
     this.edges = this.edges.filter((e) => e.from !== id && e.to !== id);
@@ -183,7 +292,6 @@ function getCanvasCoords(e) {
 }
 
 function getNodeAt(x, y) {
-  // Check in reverse order so top-most rendered node wins
   for (let i = graph.nodes.length - 1; i >= 0; i--) {
     const node = graph.nodes[i];
     if (Math.hypot(x - node.x, y - node.y) <= NODE_RADIUS) {
@@ -428,7 +536,6 @@ function drawNode(node) {
 
   ctx.save();
 
-  // Outer selection ring when chosen as edge source
   if (edgeStartNode && edgeStartNode.id === node.id) {
     ctx.beginPath();
     ctx.arc(node.x, node.y, NODE_RADIUS + 6, 0, Math.PI * 2);
@@ -491,9 +598,568 @@ function render() {
 }
 
 // ==========================================
+// Async Animation Engine
+// ==========================================
+class RunCancelledError extends Error {
+  constructor() {
+    super("Animation cancelled");
+    this.name = "RunCancelledError";
+  }
+}
+
+function getDelayMs() {
+  // Higher slider value = faster animation
+  return 1050 - Number(speedSlider.value);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function step(runId, message, delayFactor = 1) {
+  if (runId !== activeRunId) throw new RunCancelledError();
+  if (message) statusBar.textContent = message;
+  render();
+  await sleep(Math.max(20, getDelayMs() * delayFactor));
+  if (runId !== activeRunId) throw new RunCancelledError();
+}
+
+function setNodeVisual(node, state, preserveEndpoints = true) {
+  if (!node) return;
+  if (preserveEndpoints && (node.id === startNodeId || node.id === endNodeId)) {
+    return;
+  }
+  node.state = state;
+}
+
+function setControlsLocked(locked) {
+  isRunning = locked;
+  toolButtons.forEach((btn) => (btn.disabled = locked));
+  directionToggle.querySelectorAll(".seg-btn").forEach((btn) => (btn.disabled = locked));
+  weightToggle.querySelectorAll(".seg-btn").forEach((btn) => (btn.disabled = locked));
+  algorithmSelect.disabled = locked;
+
+  if (locked) {
+    runBtn.textContent = "Stop";
+    runBtn.classList.remove("primary-btn");
+    runBtn.classList.add("stop-btn");
+    edgeStartNode = null;
+    draggingNode = null;
+  } else {
+    runBtn.textContent = "Run";
+    runBtn.classList.remove("stop-btn");
+    runBtn.classList.add("primary-btn");
+  }
+}
+
+function cancelActiveRun(message) {
+  activeRunId++;
+  if (isRunning) {
+    setControlsLocked(false);
+    if (message) statusBar.textContent = message;
+  }
+}
+
+async function highlightPath(runId, parentNode, parentEdge, targetId) {
+  const pathNodes = [];
+  const pathEdges = [];
+  let curr = targetId;
+
+  while (curr !== undefined && curr !== null) {
+    pathNodes.push(curr);
+    if (parentEdge.has(curr)) {
+      pathEdges.push(parentEdge.get(curr));
+    }
+    curr = parentNode.get(curr);
+  }
+
+  pathNodes.reverse();
+  pathEdges.reverse();
+
+  for (let i = 0; i < pathNodes.length; i++) {
+    const node = graph.getNodeById(pathNodes[i]);
+    setNodeVisual(node, "path", true);
+    if (i < pathEdges.length) {
+      const edge = graph.getEdgeById(pathEdges[i]);
+      if (edge) edge.state = "path";
+    }
+    await step(runId, `Tracing path: ${pathNodes.map((id) => graph.getNodeById(id)?.label).join(" → ")}`, 0.5);
+  }
+
+  return pathNodes.map((id) => graph.getNodeById(id)?.label).join(" → ");
+}
+
+// ==========================================
+// Algorithms
+// ==========================================
+
+// 1. Breadth-First Search (BFS)
+async function runBFS(runId, startId) {
+  const adj = graph.getAdjacencyList(isDirected, isWeighted);
+  const visited = new Set([startId]);
+  const parentNode = new Map();
+  const parentEdge = new Map();
+  const queue = [startId];
+  const order = [];
+
+  await step(runId, `BFS: Starting at ${graph.getNodeById(startId).label}. Queue: [${graph.getNodeById(startId).label}]`);
+
+  while (queue.length > 0) {
+    const u = queue.shift();
+    const uNode = graph.getNodeById(u);
+    order.push(uNode.label);
+
+    setNodeVisual(uNode, "visiting");
+    await step(runId, `BFS: Visiting ${uNode.label}. Queue: [${queue.map((id) => graph.getNodeById(id).label).join(", ")}]`);
+
+    if (endNodeId !== null && u === endNodeId) {
+      const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
+      statusBar.textContent = `BFS complete! Target ${uNode.label} found. Shortest hop path: ${pathStr}`;
+      render();
+      return;
+    }
+
+    for (const { to: v, edgeId } of adj.get(u)) {
+      const edge = graph.getEdgeById(edgeId);
+      const vNode = graph.getNodeById(v);
+
+      if (!visited.has(v)) {
+        visited.add(v);
+        parentNode.set(v, u);
+        parentEdge.set(v, edgeId);
+        queue.push(v);
+
+        if (edge) edge.state = "active";
+        setNodeVisual(vNode, "visiting");
+        await step(runId, `BFS: Discovered ${vNode.label} from ${uNode.label}.`, 0.75);
+        if (edge) edge.state = "relaxed";
+      }
+    }
+
+    setNodeVisual(uNode, "visited");
+  }
+
+  if (endNodeId !== null) {
+    statusBar.textContent = `BFS complete. Target ${graph.getNodeById(endNodeId).label} is unreachable from ${graph.getNodeById(startId).label}.`;
+  } else {
+    statusBar.textContent = `BFS complete! Traversal order: ${order.join(" → ")}`;
+  }
+  render();
+}
+
+// 2. Depth-First Search (DFS)
+async function runDFS(runId, startId) {
+  const adj = graph.getAdjacencyList(isDirected, isWeighted);
+  const visited = new Set();
+  const parentNode = new Map();
+  const parentEdge = new Map();
+  const order = [];
+  let foundTarget = false;
+
+  async function dfsVisit(u) {
+    if (foundTarget) return;
+    visited.add(u);
+    const uNode = graph.getNodeById(u);
+    order.push(uNode.label);
+
+    setNodeVisual(uNode, "visiting");
+    await step(runId, `DFS: Exploring ${uNode.label}. Visited order: ${order.join(" → ")}`);
+
+    if (endNodeId !== null && u === endNodeId) {
+      foundTarget = true;
+      return;
+    }
+
+    for (const { to: v, edgeId } of adj.get(u)) {
+      if (foundTarget) return;
+      if (!visited.has(v)) {
+        const edge = graph.getEdgeById(edgeId);
+        parentNode.set(v, u);
+        parentEdge.set(v, edgeId);
+
+        if (edge) edge.state = "active";
+        await step(runId, `DFS: Traversing edge ${uNode.label} → ${graph.getNodeById(v).label}.`, 0.7);
+        if (edge) edge.state = "relaxed";
+
+        await dfsVisit(v);
+      }
+    }
+
+    setNodeVisual(uNode, "visited");
+  }
+
+  await dfsVisit(startId);
+
+  if (foundTarget) {
+    const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
+    statusBar.textContent = `DFS complete! Target ${graph.getNodeById(endNodeId).label} found. Path: ${pathStr}`;
+  } else if (endNodeId !== null) {
+    statusBar.textContent = `DFS complete. Target ${graph.getNodeById(endNodeId).label} is unreachable.`;
+  } else {
+    statusBar.textContent = `DFS complete! Traversal order: ${order.join(" → ")}`;
+  }
+  render();
+}
+
+// 3. Dijkstra's Shortest Path
+async function runDijkstra(runId, startId) {
+  if (isWeighted && graph.edges.some((e) => e.weight < 0)) {
+    statusBar.textContent = "Dijkstra's requires non-negative edge weights. Use Bellman-Ford for negative weights.";
+    return;
+  }
+
+  const adj = graph.getAdjacencyList(isDirected, isWeighted);
+  const dist = new Map();
+  const parentNode = new Map();
+  const parentEdge = new Map();
+  const settled = new Set();
+  const pq = new MinHeap();
+
+  for (const node of graph.nodes) {
+    dist.set(node.id, Infinity);
+    node.distance = Infinity;
+  }
+
+  dist.set(startId, 0);
+  graph.getNodeById(startId).distance = 0;
+  pq.push({ key: 0, nodeId: startId });
+
+  await step(runId, `Dijkstra: Initialized distances. Start ${graph.getNodeById(startId).label} = 0.`);
+
+  while (!pq.isEmpty()) {
+    const { key: d, nodeId: u } = pq.pop();
+    if (settled.has(u) || d > dist.get(u)) continue;
+
+    settled.add(u);
+    const uNode = graph.getNodeById(u);
+    setNodeVisual(uNode, "visiting");
+    await step(runId, `Dijkstra: Popped ${uNode.label} (dist = ${d}). Checking outgoing edges...`);
+
+    if (endNodeId !== null && u === endNodeId) {
+      const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
+      statusBar.textContent = `Dijkstra complete! Shortest path to ${uNode.label}: ${pathStr} (cost = ${d}).`;
+      render();
+      return;
+    }
+
+    for (const { to: v, weight, edgeId } of adj.get(u)) {
+      if (settled.has(v)) continue;
+
+      const edge = graph.getEdgeById(edgeId);
+      const vNode = graph.getNodeById(v);
+      const prevEdgeState = edge ? edge.state : "default";
+
+      if (edge) edge.state = "active";
+      await step(runId, `Dijkstra: Checking ${uNode.label} → ${vNode.label} (${d} + ${weight} vs ${dist.get(v) === Infinity ? "∞" : dist.get(v)}).`, 0.7);
+
+      const candidate = d + weight;
+      if (candidate < dist.get(v)) {
+        dist.set(v, candidate);
+        vNode.distance = candidate;
+        parentNode.set(v, u);
+        parentEdge.set(v, edgeId);
+        pq.push({ key: candidate, nodeId: v });
+
+        if (edge) edge.state = "relaxed";
+        setNodeVisual(vNode, "visiting");
+        await step(runId, `Dijkstra: Relaxed ${vNode.label} → new dist = ${candidate}.`, 0.7);
+      } else if (edge) {
+        edge.state = prevEdgeState;
+      }
+    }
+
+    setNodeVisual(uNode, "visited");
+  }
+
+  if (endNodeId !== null) {
+    const targetDist = dist.get(endNodeId);
+    if (targetDist < Infinity) {
+      const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
+      statusBar.textContent = `Dijkstra complete! Shortest path: ${pathStr} (cost = ${targetDist}).`;
+    } else {
+      statusBar.textContent = `Dijkstra complete. Target ${graph.getNodeById(endNodeId).label} is unreachable.`;
+    }
+  } else {
+    statusBar.textContent = `Dijkstra complete! Shortest distances computed from ${graph.getNodeById(startId).label}.`;
+  }
+  render();
+}
+
+// 4. Bellman-Ford Shortest Path
+async function runBellmanFord(runId, startId) {
+  const dist = new Map();
+  const parentNode = new Map();
+  const parentEdge = new Map();
+
+  for (const node of graph.nodes) {
+    dist.set(node.id, Infinity);
+    node.distance = Infinity;
+  }
+
+  dist.set(startId, 0);
+  graph.getNodeById(startId).distance = 0;
+
+  // Build effective directed edge list (both directions if undirected)
+  const relaxEdges = [];
+  for (const edge of graph.edges) {
+    const weight = isWeighted ? edge.weight : 1;
+    relaxEdges.push({ from: edge.from, to: edge.to, weight, edgeId: edge.id });
+    if (!isDirected) {
+      relaxEdges.push({ from: edge.to, to: edge.from, weight, edgeId: edge.id });
+    }
+  }
+
+  const V = graph.nodes.length;
+  await step(runId, `Bellman-Ford: Running up to ${V - 1} relaxation passes over ${relaxEdges.length} directed edge(s).`);
+
+  for (let pass = 1; pass <= V - 1; pass++) {
+    let updated = false;
+
+    for (const item of relaxEdges) {
+      const uDist = dist.get(item.from);
+      if (uDist === Infinity) continue;
+
+      const uNode = graph.getNodeById(item.from);
+      const vNode = graph.getNodeById(item.to);
+      const edge = graph.getEdgeById(item.edgeId);
+      const prevEdgeState = edge ? edge.state : "default";
+
+      if (edge) edge.state = "active";
+      await step(
+        runId,
+        `Bellman-Ford (Pass ${pass}/${V - 1}): Testing ${uNode.label} → ${vNode.label} (w = ${item.weight}).`,
+        0.55
+      );
+
+      const candidate = uDist + item.weight;
+      if (candidate < dist.get(item.to)) {
+        dist.set(item.to, candidate);
+        vNode.distance = candidate;
+        parentNode.set(item.to, item.from);
+        parentEdge.set(item.to, item.edgeId);
+        updated = true;
+
+        if (edge) edge.state = "relaxed";
+        setNodeVisual(vNode, "visited");
+        await step(
+          runId,
+          `Bellman-Ford (Pass ${pass}/${V - 1}): Relaxed ${vNode.label} to ${candidate}.`,
+          0.6
+        );
+      } else if (edge) {
+        edge.state = prevEdgeState;
+      }
+    }
+
+    if (!updated) {
+      await step(runId, `Bellman-Ford: Converged early on pass ${pass} (no distances changed).`, 0.8);
+      break;
+    }
+  }
+
+  // V-th pass: check for negative-weight cycles
+  for (const item of relaxEdges) {
+    const uDist = dist.get(item.from);
+    if (uDist !== Infinity && uDist + item.weight < dist.get(item.to)) {
+      const edge = graph.getEdgeById(item.edgeId);
+      if (edge) edge.state = "rejected";
+      statusBar.textContent = `Bellman-Ford: Negative-weight cycle detected via edge ${graph.getNodeById(item.from).label} → ${graph.getNodeById(item.to).label}! Shortest paths are undefined.`;
+      render();
+      return;
+    }
+  }
+
+  if (endNodeId !== null) {
+    const targetDist = dist.get(endNodeId);
+    if (targetDist < Infinity) {
+      const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
+      statusBar.textContent = `Bellman-Ford complete! Shortest path: ${pathStr} (cost = ${targetDist}).`;
+    } else {
+      statusBar.textContent = `Bellman-Ford complete. Target ${graph.getNodeById(endNodeId).label} is unreachable.`;
+    }
+  } else {
+    statusBar.textContent = `Bellman-Ford complete! Shortest distances computed from ${graph.getNodeById(startId).label}.`;
+  }
+  render();
+}
+
+// 5. Prim's Minimum Spanning Tree
+async function runPrim(runId, startId) {
+  if (isDirected) {
+    statusBar.textContent = "Prim's MST requires an Undirected graph. Switch the toggle to Undirected and run again.";
+    return;
+  }
+
+  const adj = graph.getAdjacencyList(false, isWeighted);
+  const inMST = new Set();
+  const pq = new MinHeap();
+  let totalWeight = 0;
+  let edgesUsed = 0;
+
+  pq.push({ key: 0, nodeId: startId, edgeId: null });
+  await step(runId, `Prim's MST: Growing tree from ${graph.getNodeById(startId).label}.`);
+
+  while (!pq.isEmpty()) {
+    const { key: weight, nodeId: u, edgeId } = pq.pop();
+    const uNode = graph.getNodeById(u);
+    const edge = edgeId !== null ? graph.getEdgeById(edgeId) : null;
+
+    if (inMST.has(u)) {
+      if (edge) {
+        edge.state = "rejected";
+        await step(runId, `Prim's MST: Skipping edge to ${uNode.label} (already in MST, would form a cycle).`, 0.55);
+      }
+      continue;
+    }
+
+    inMST.add(u);
+    setNodeVisual(uNode, "visiting");
+
+    if (edge) {
+      edge.state = "mst";
+      totalWeight += weight;
+      edgesUsed++;
+      await step(runId, `Prim's MST: Added ${uNode.label} via edge (weight = ${weight}). Total MST weight = ${totalWeight}.`);
+    } else {
+      await step(runId, `Prim's MST: Seeded MST with start node ${uNode.label}.`);
+    }
+
+    setNodeVisual(uNode, "visited");
+
+    for (const neighbor of adj.get(u)) {
+      if (!inMST.has(neighbor.to)) {
+        const candidateEdge = graph.getEdgeById(neighbor.edgeId);
+        if (candidateEdge && candidateEdge.state === "default") {
+          candidateEdge.state = "active";
+        }
+        pq.push({ key: neighbor.weight, nodeId: neighbor.to, edgeId: neighbor.edgeId });
+      }
+    }
+    render();
+  }
+
+  const note =
+    inMST.size < graph.nodes.length
+      ? ` (Graph is disconnected: covered ${inMST.size}/${graph.nodes.length} nodes.)`
+      : "";
+  statusBar.textContent = `Prim's MST complete! ${edgesUsed} edge(s), total weight = ${totalWeight}.${note}`;
+  render();
+}
+
+// 6. Kruskal's Minimum Spanning Tree
+async function runKruskal(runId) {
+  if (isDirected) {
+    statusBar.textContent = "Kruskal's MST requires an Undirected graph. Switch the toggle to Undirected and run again.";
+    return;
+  }
+
+  const dsu = new DisjointSet(graph.nodes.map((n) => n.id));
+  const sortedEdges = [...graph.edges].sort((a, b) => {
+    const wa = isWeighted ? a.weight : 1;
+    const wb = isWeighted ? b.weight : 1;
+    return wa - wb;
+  });
+
+  let totalWeight = 0;
+  let edgesUsed = 0;
+  const maxEdges = Math.max(0, graph.nodes.length - 1);
+
+  await step(runId, `Kruskal's MST: Sorted ${sortedEdges.length} edge(s) by ascending weight.`);
+
+  for (const edge of sortedEdges) {
+    if (edgesUsed === maxEdges) break;
+
+    const uNode = graph.getNodeById(edge.from);
+    const vNode = graph.getNodeById(edge.to);
+    const weight = isWeighted ? edge.weight : 1;
+
+    edge.state = "active";
+    await step(runId, `Kruskal's MST: Testing edge ${uNode.label} — ${vNode.label} (weight = ${weight}).`, 0.75);
+
+    if (dsu.union(edge.from, edge.to)) {
+      edge.state = "mst";
+      setNodeVisual(uNode, "visited");
+      setNodeVisual(vNode, "visited");
+      totalWeight += weight;
+      edgesUsed++;
+      await step(runId, `Kruskal's MST: Accepted ${uNode.label} — ${vNode.label}. Total MST weight = ${totalWeight}.`);
+    } else {
+      edge.state = "rejected";
+      await step(runId, `Kruskal's MST: Rejected ${uNode.label} — ${vNode.label} (creates a cycle).`, 0.65);
+    }
+  }
+
+  const note =
+    edgesUsed < maxEdges
+      ? ` (Graph is disconnected: built a Minimum Spanning Forest with ${edgesUsed} edges.)`
+      : "";
+  statusBar.textContent = `Kruskal's MST complete! ${edgesUsed} edge(s), total weight = ${totalWeight}.${note}`;
+  render();
+}
+
+// ==========================================
+// Algorithm Dispatcher
+// ==========================================
+async function startVisualization() {
+  if (graph.nodes.length === 0) {
+    statusBar.textContent = "Add at least one node before running an algorithm.";
+    return;
+  }
+
+  const algo = algorithmSelect.value;
+
+  // Ensure a start node exists for algorithms that require one
+  if (algo !== "kruskal" && startNodeId === null) {
+    setStartNode(graph.nodes[0]);
+  }
+
+  graph.resetVisualStates();
+  render();
+
+  const runId = ++activeRunId;
+  setControlsLocked(true);
+
+  try {
+    switch (algo) {
+      case "bfs":
+        await runBFS(runId, startNodeId);
+        break;
+      case "dfs":
+        await runDFS(runId, startNodeId);
+        break;
+      case "dijkstra":
+        await runDijkstra(runId, startNodeId);
+        break;
+      case "bellman-ford":
+        await runBellmanFord(runId, startNodeId);
+        break;
+      case "prim":
+        await runPrim(runId, startNodeId);
+        break;
+      case "kruskal":
+        await runKruskal(runId);
+        break;
+    }
+  } catch (err) {
+    if (!(err instanceof RunCancelledError)) {
+      console.error(err);
+      statusBar.textContent = "An unexpected error occurred during visualization.";
+    }
+  } finally {
+    if (runId === activeRunId) {
+      setControlsLocked(false);
+    }
+  }
+}
+
+// ==========================================
 // Canvas Mouse & Keyboard Interactions
 // ==========================================
 function updateCursor(x, y) {
+  if (isRunning) {
+    canvas.style.cursor = "default";
+    return;
+  }
   if (draggingNode) {
     canvas.style.cursor = "grabbing";
     return;
@@ -513,10 +1179,11 @@ function updateCursor(x, y) {
 }
 
 canvas.addEventListener("mousedown", (e) => {
+  if (isRunning) return;
+
   const { x, y } = getCanvasCoords(e);
   const clickedNode = getNodeAt(x, y);
 
-  // Right-click sets End node directly in Start/End mode
   if (e.button === 2) {
     if (currentMode === "set-endpoints" && clickedNode) {
       setEndNode(clickedNode);
@@ -661,7 +1328,7 @@ canvas.addEventListener("contextmenu", (e) => {
 });
 
 canvas.addEventListener("dblclick", (e) => {
-  if (!isWeighted) return;
+  if (isRunning || !isWeighted) return;
   const { x, y } = getCanvasCoords(e);
   if (getNodeAt(x, y)) return;
 
@@ -704,6 +1371,7 @@ function resizeCanvas() {
 
 toolButtons.forEach((btn) => {
   btn.addEventListener("click", () => {
+    if (isRunning) return;
     toolButtons.forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     currentMode = btn.dataset.mode;
@@ -714,6 +1382,7 @@ toolButtons.forEach((btn) => {
 });
 
 directionToggle.addEventListener("click", (e) => {
+  if (isRunning) return;
   const btn = e.target.closest(".seg-btn");
   if (!btn) return;
   directionToggle.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
@@ -723,6 +1392,7 @@ directionToggle.addEventListener("click", (e) => {
 });
 
 weightToggle.addEventListener("click", (e) => {
+  if (isRunning) return;
   const btn = e.target.closest(".seg-btn");
   if (!btn) return;
   weightToggle.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
@@ -731,13 +1401,23 @@ weightToggle.addEventListener("click", (e) => {
   render();
 });
 
+runBtn.addEventListener("click", () => {
+  if (isRunning) {
+    cancelActiveRun("Visualization stopped.");
+  } else {
+    startVisualization();
+  }
+});
+
 resetVisBtn.addEventListener("click", () => {
+  cancelActiveRun();
   graph.resetVisualStates();
   statusBar.textContent = "Reset visualization states.";
   render();
 });
 
 clearBtn.addEventListener("click", () => {
+  cancelActiveRun();
   graph.clear();
   startNodeId = null;
   endNodeId = null;
@@ -771,6 +1451,5 @@ function loadSampleGraph() {
   statusBar.textContent = modeMessages[currentMode];
   render();
 }
-
 resizeCanvas();
 loadSampleGraph();
