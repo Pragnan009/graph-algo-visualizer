@@ -12,6 +12,7 @@
       <button class="tool-btn active" data-mode="add-node">Add Node</button>
       <button class="tool-btn" data-mode="add-edge">Add Edge</button>
       <button class="tool-btn" data-mode="move">Move</button>
+      <button class="tool-btn" data-mode="pan">Hand</button>
       <button class="tool-btn" data-mode="delete">Delete</button>
       <button class="tool-btn" data-mode="set-endpoints">Start / End</button>
     </div>
@@ -53,9 +54,35 @@
     </div>
   </header>
 
-  <main class="canvas-container">
-    <canvas id="graphCanvas"></canvas>
-  </main>
+  <div class="workspace">
+    <main class="canvas-container">
+      <canvas id="graphCanvas"></canvas>
+    </main>
+
+    <aside class="inspector-panel" id="inspector-panel">
+      <div class="inspector-header">
+        <h2>Live State Inspector</h2>
+        <span class="state-badge" id="run-state-badge">Idle</span>
+      </div>
+
+      <section class="inspector-card">
+        <div class="algo-title" id="inspector-algo-name">Breadth-First Search (BFS)</div>
+        <p class="algo-desc" id="inspector-algo-desc"></p>
+        <div class="complexity-grid">
+          <div class="complexity-item">
+            <span class="complexity-label">Time</span>
+            <code class="complexity-value" id="inspector-time">O(V + E)</code>
+          </div>
+          <div class="complexity-item">
+            <span class="complexity-label">Space</span>
+            <code class="complexity-value" id="inspector-space">O(V)</code>
+          </div>
+        </div>
+      </section>
+
+      <section class="inspector-body" id="inspector-body"></section>
+    </aside>
+  </div>
 
   <footer id="status-bar">
     Mode: Add Node — Click empty space to place a node. Double-click any edge to edit its weight.

@@ -13,6 +13,14 @@ const runBtn = document.getElementById("run-btn");
 const resetVisBtn = document.getElementById("reset-vis-btn");
 const clearBtn = document.getElementById("clear-btn");
 
+// Inspector DOM Elements
+const runStateBadge = document.getElementById("run-state-badge");
+const inspectorAlgoName = document.getElementById("inspector-algo-name");
+const inspectorAlgoDesc = document.getElementById("inspector-algo-desc");
+const inspectorTime = document.getElementById("inspector-time");
+const inspectorSpace = document.getElementById("inspector-space");
+const inspectorBody = document.getElementById("inspector-body");
+
 const NODE_RADIUS = 22;
 
 const COLORS = {
@@ -47,6 +55,45 @@ const EDGE_Z_ORDER = {
   path: 5
 };
 
+const ALGO_META = {
+  bfs: {
+    name: "Breadth-First Search (BFS)",
+    time: "O(V + E)",
+    space: "O(V)",
+    description: "Explores vertices level by level using a FIFO queue; guarantees minimum-hop paths on unweighted graphs."
+  },
+  dfs: {
+    name: "Depth-First Search (DFS)",
+    time: "O(V + E)",
+    space: "O(V)",
+    description: "Explores as deep as possible along each branch before backtracking via the call stack."
+  },
+  dijkstra: {
+    name: "Dijkstra's Algorithm",
+    time: "O((V + E) log V)",
+    space: "O(V)",
+    description: "Greedily settles the closest unvisited vertex using a min-heap; requires non-negative weights."
+  },
+  "bellman-ford": {
+    name: "Bellman-Ford",
+    time: "O(V · E)",
+    space: "O(V)",
+    description: "Relaxes all edges V − 1 times; handles negative weights and detects negative-weight cycles."
+  },
+  prim: {
+    name: "Prim's MST",
+    time: "O((V + E) log V)",
+    space: "O(V + E)",
+    description: "Grows a single Minimum Spanning Tree outward by picking the lightest frontier edge in a min-heap."
+  },
+  kruskal: {
+    name: "Kruskal's MST",
+    time: "O(E log E)",
+    space: "O(V)",
+    description: "Sorts all edges by ascending weight and merges components with Disjoint Set Union (Union-Find)."
+  }
+};
+
 let currentMode = "add-node";
 let isDirected = true;
 let isWeighted = true;
@@ -58,6 +105,9 @@ let edgeStartNode = null;
 let draggingNode = null;
 let dragOffset = { x: 0, y: 0 };
 let mousePos = { x: 0, y: 0 };
+let panOffset = { x: 0, y: 0 };
+let isPanning = false;
+let panStart = { x: 0, y: 0 };
 
 // Animation Engine State
 let isRunning = false;
@@ -67,6 +117,7 @@ const modeMessages = {
   "add-node": "Mode: Add Node — Click empty space to place a node. Double-click any edge to edit its weight.",
   "add-edge": "Mode: Add Edge — Click a source node, then a target node. Press Esc to cancel.",
   move: "Mode: Move — Drag any node to reposition it.",
+  pan: "Mode: Hand — Click and drag anywhere to pan the canvas.",
   delete: "Mode: Delete — Click any node or edge to remove it.",
   "set-endpoints": "Mode: Start / End — Left-click for Start (green), Right-click or Shift+Click for End (red, click again to clear)."
 };
@@ -309,14 +360,300 @@ class Graph {
 const graph = new Graph();
 
 // ==========================================
+// Live State Inspector Renderer
+// ==========================================
+function setRunBadge(status) {
+  runStateBadge.className = "state-badge";
+  if (status === "running") {
+    runStateBadge.textContent = "Running";
+    runStateBadge.classList.add("running");
+  } else if (status === "done") {
+    runStateBadge.textContent = "Complete";
+    runStateBadge.classList.add("done");
+  } else if (status === "stopped") {
+    runStateBadge.textContent = "Stopped";
+  } else {
+    runStateBadge.textContent = "Idle";
+  }
+}
+
+function renderChipList(items, emptyText, highlightFirst = false, chipClass = "") {
+  if (!items || items.length === 0) {
+    return `<span class="empty-hint">${emptyText}</span>`;
+  }
+  return items
+    .map((label, idx) => {
+      const activeCls = highlightFirst && idx === 0 ? " active" : "";
+      const extraCls = chipClass ? ` ${chipClass}` : "";
+      return `<span class="data-chip${activeCls}${extraCls}">${label}</span>`;
+    })
+    .join("");
+}
+
+function renderDistanceTable(distMap, parentNodeMap, activeNodeId = null) {
+  if (graph.nodes.length === 0) {
+    return `<span class="empty-hint">No nodes on canvas</span>`;
+  }
+
+  const rows = graph.nodes
+    .map((node) => {
+      const rawDist = distMap ? distMap.get(node.id) : null;
+      const distStr =
+        rawDist === null || rawDist === undefined
+          ? "—"
+          : rawDist === Infinity
+          ? "∞"
+          : String(rawDist);
+      const prevId = parentNodeMap ? parentNodeMap.get(node.id) : undefined;
+      const prevLabel =
+        prevId !== undefined && prevId !== null
+          ? graph.getNodeById(prevId)?.label || "—"
+          : "—";
+      const rowCls = node.id === activeNodeId ? ` class="row-highlight"` : "";
+
+      return `<tr${rowCls}>
+        <td>${node.label}</td>
+        <td>${distStr}</td>
+        <td>${prevLabel}</td>
+      </tr>`;
+    })
+    .join("");
+
+  return `<table class="state-table">
+    <thead>
+      <tr>
+        <th>Node</th>
+        <th>Dist</th>
+        <th>Prev</th>
+      </tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+function updateInspector(state = {}) {
+  const algo = algorithmSelect.value;
+  const meta = ALGO_META[algo];
+
+  inspectorAlgoName.textContent = meta.name;
+  inspectorAlgoDesc.textContent = meta.description;
+  inspectorTime.textContent = meta.time;
+  inspectorSpace.textContent = meta.space;
+
+  if (algo === "bfs") {
+    const queueLabels = (state.queue || []).map((id) => graph.getNodeById(id)?.label).filter(Boolean);
+    const order = state.order || [];
+    inspectorBody.innerHTML = `
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Queue (Front → Back)</span>
+          <span>${queueLabels.length}</span>
+        </div>
+        <div class="chip-list">${renderChipList(queueLabels, "Queue empty", true)}</div>
+      </div>
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Visited Order</span>
+          <span>${order.length} / ${graph.nodes.length}</span>
+        </div>
+        <div class="chip-list">${renderChipList(order, "Press Run to start")}</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (algo === "dfs") {
+    const stackLabels = (state.stack || []).map((id) => graph.getNodeById(id)?.label).filter(Boolean);
+    const order = state.order || [];
+    inspectorBody.innerHTML = `
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Call Stack (Top = Last)</span>
+          <span>${stackLabels.length}</span>
+        </div>
+        <div class="chip-list">${renderChipList(stackLabels, "Stack empty")}</div>
+      </div>
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Visited Order</span>
+          <span>${order.length} / ${graph.nodes.length}</span>
+        </div>
+        <div class="chip-list">${renderChipList(order, "Press Run to start")}</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (algo === "dijkstra") {
+    const pqItems = (state.pqItems || []).map((item) => {
+      const label = graph.getNodeById(item.nodeId)?.label || "?";
+      return `${label}:${item.key}`;
+    });
+    inspectorBody.innerHTML = `
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Min-Heap (Node : Dist)</span>
+          <span>${pqItems.length}</span>
+        </div>
+        <div class="chip-list">${renderChipList(pqItems, "Heap empty", true)}</div>
+      </div>
+      <div class="inspector-section">
+        <div class="section-title"><span>Shortest Distances</span></div>
+        ${renderDistanceTable(state.dist, state.parentNode, state.activeNodeId)}
+      </div>
+    `;
+    return;
+  }
+
+  if (algo === "bellman-ford") {
+    const passText = state.passInfo || "Ready (V − 1 passes)";
+    inspectorBody.innerHTML = `
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Relaxation Pass</span>
+          <span>${passText}</span>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="section-title"><span>Shortest Distances</span></div>
+        ${renderDistanceTable(state.dist, state.parentNode, state.activeNodeId)}
+      </div>
+    `;
+    return;
+  }
+
+  if (algo === "prim") {
+    const targetEdges = Math.max(0, graph.nodes.length - 1);
+    const edgesUsed = state.edgesUsed || 0;
+    const totalWeight = state.totalWeight || 0;
+    const pqItems = (state.pqItems || []).map((item) => {
+      const edge = item.edgeId !== null ? graph.getEdgeById(item.edgeId) : null;
+      if (!edge) {
+        const label = graph.getNodeById(item.nodeId)?.label || "?";
+        return `${label} (0)`;
+      }
+      const u = graph.getNodeById(edge.from)?.label || "?";
+      const v = graph.getNodeById(edge.to)?.label || "?";
+      return `${u}—${v} (${item.key})`;
+    });
+    const acceptedEdges = state.acceptedEdges || [];
+
+    inspectorBody.innerHTML = `
+      <div class="metric-row">
+        <div class="metric-box">
+          <span class="metric-label">MST Edges</span>
+          <span class="metric-val">${edgesUsed} / ${targetEdges}</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Total Weight</span>
+          <span class="metric-val">${totalWeight}</span>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Frontier Min-Heap</span>
+          <span>${pqItems.length}</span>
+        </div>
+        <div class="chip-list">${renderChipList(pqItems, "Heap empty", true)}</div>
+      </div>
+      <div class="inspector-section">
+        <div class="section-title"><span>Accepted MST Edges</span></div>
+        <div class="chip-list">${renderChipList(acceptedEdges, "None yet", false, "accepted")}</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (algo === "kruskal") {
+    const targetEdges = Math.max(0, graph.nodes.length - 1);
+    const edgesUsed = state.edgesUsed || 0;
+    const totalWeight = state.totalWeight || 0;
+    const edgeList =
+      state.sortedEdges ||
+      [...graph.edges].sort((a, b) => {
+        const wa = isWeighted ? a.weight : 1;
+        const wb = isWeighted ? b.weight : 1;
+        return wa - wb;
+      });
+
+    const statusLabels = {
+      default: "Pending",
+      active: "Testing",
+      mst: "MST",
+      rejected: "Cycle"
+    };
+
+    const rows =
+      edgeList.length === 0
+        ? `<tr><td colspan="3" class="empty-hint">No edges on canvas</td></tr>`
+        : edgeList
+            .map((edge) => {
+              const u = graph.getNodeById(edge.from)?.label || "?";
+              const v = graph.getNodeById(edge.to)?.label || "?";
+              const w = isWeighted ? edge.weight : 1;
+              const st = edge.state || "default";
+              return `<tr>
+                <td>${u} — ${v}</td>
+                <td>${w}</td>
+                <td><span class="edge-status ${st}">${statusLabels[st] || st}</span></td>
+              </tr>`;
+            })
+            .join("");
+
+    inspectorBody.innerHTML = `
+      <div class="metric-row">
+        <div class="metric-box">
+          <span class="metric-label">MST Edges</span>
+          <span class="metric-val">${edgesUsed} / ${targetEdges}</span>
+        </div>
+        <div class="metric-box">
+          <span class="metric-label">Total Weight</span>
+          <span class="metric-val">${totalWeight}</span>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="section-title">
+          <span>Sorted Edges (Ascending)</span>
+          <span>${edgeList.length}</span>
+        </div>
+        <table class="state-table">
+          <thead>
+            <tr>
+              <th>Edge</th>
+              <th>Wt</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+  }
+}
+
+// ==========================================
 // Geometry & Hit-Testing Helpers
 // ==========================================
-function getCanvasCoords(e) {
+function getScreenCoords(e) {
   const rect = canvas.getBoundingClientRect();
   return {
     x: e.clientX - rect.left,
     y: e.clientY - rect.top
   };
+}
+
+function getCanvasCoords(e) {
+  const screen = getScreenCoords(e);
+  return {
+    x: screen.x - panOffset.x,
+    y: screen.y - panOffset.y
+  };
+}
+
+function updateGridBackground() {
+  if (canvas.parentElement) {
+    canvas.parentElement.style.backgroundPosition = `${panOffset.x}px ${panOffset.y}px`;
+  }
 }
 
 function getNodeAt(x, y) {
@@ -430,6 +767,8 @@ function setStartNode(node) {
   }
   startNodeId = node.id;
   graph.resetVisualStates();
+  setRunBadge("idle");
+  updateInspector();
   statusBar.textContent = `Start node set to ${node.label}.`;
 }
 
@@ -437,7 +776,9 @@ function toggleEndNode(node) {
   if (endNodeId === node.id) {
     endNodeId = null;
     graph.resetVisualStates();
-    statusBar.textContent = `Cleared End node. Algorithms will explore the full graph from Start.`;
+    setRunBadge("idle");
+    updateInspector();
+    statusBar.textContent = "Cleared End node. Algorithms will explore the full graph from Start.";
     return;
   }
   if (startNodeId === node.id) {
@@ -445,6 +786,8 @@ function toggleEndNode(node) {
   }
   endNodeId = node.id;
   graph.resetVisualStates();
+  setRunBadge("idle");
+  updateInspector();
   statusBar.textContent = `End (target) node set to ${node.label}.`;
 }
 
@@ -614,6 +957,9 @@ function render() {
   const height = canvas.clientHeight;
   ctx.clearRect(0, 0, width, height);
 
+  ctx.save();
+  ctx.translate(panOffset.x, panOffset.y);
+
   const orderedEdges = [...graph.edges].sort(
     (a, b) => (EDGE_Z_ORDER[a.state] || 0) - (EDGE_Z_ORDER[b.state] || 0)
   );
@@ -627,6 +973,8 @@ function render() {
   for (const node of graph.nodes) {
     drawNode(node);
   }
+
+  ctx.restore();
 }
 
 // ==========================================
@@ -647,9 +995,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function step(runId, message, delayFactor = 1) {
+async function step(runId, message, delayFactor = 1, inspectorState = null) {
   if (runId !== activeRunId) throw new RunCancelledError();
   if (message) statusBar.textContent = message;
+  if (inspectorState) updateInspector(inspectorState);
   render();
   await sleep(Math.max(20, getDelayMs() * delayFactor));
   if (runId !== activeRunId) throw new RunCancelledError();
@@ -664,12 +1013,15 @@ function setNodeVisual(node, state, preserveStart = true, preserveEnd = true) {
 
 function setControlsLocked(locked) {
   isRunning = locked;
-  toolButtons.forEach((btn) => (btn.disabled = locked));
+  toolButtons.forEach((btn) => {
+    btn.disabled = locked && btn.dataset.mode !== "pan";
+  });
   directionToggle.querySelectorAll(".seg-btn").forEach((btn) => (btn.disabled = locked));
   weightToggle.querySelectorAll(".seg-btn").forEach((btn) => (btn.disabled = locked));
   algorithmSelect.disabled = locked;
 
   if (locked) {
+    setRunBadge("running");
     runBtn.textContent = "Stop";
     runBtn.classList.remove("primary-btn");
     runBtn.classList.add("stop-btn");
@@ -686,6 +1038,7 @@ function cancelActiveRun(message) {
   activeRunId++;
   if (isRunning) {
     setControlsLocked(false);
+    setRunBadge("stopped");
     if (message) statusBar.textContent = message;
   }
 }
@@ -738,7 +1091,9 @@ async function runBFS(runId, startId) {
 
   await step(
     runId,
-    `BFS: Starting at ${graph.getNodeById(startId).label}. Queue: [${graph.getNodeById(startId).label}]`
+    `BFS: Starting at ${graph.getNodeById(startId).label}. Queue: [${graph.getNodeById(startId).label}]`,
+    1,
+    { queue, order }
   );
 
   while (queue.length > 0) {
@@ -749,12 +1104,15 @@ async function runBFS(runId, startId) {
     setNodeVisual(uNode, "visiting");
     await step(
       runId,
-      `BFS: Visiting ${uNode.label}. Queue: [${queue.map((id) => graph.getNodeById(id).label).join(", ")}]`
+      `BFS: Visiting ${uNode.label}. Queue: [${queue.map((id) => graph.getNodeById(id).label).join(", ")}]`,
+      1,
+      { queue, order }
     );
 
     if (endNodeId !== null && u === endNodeId) {
       const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
       statusBar.textContent = `BFS complete! Target ${uNode.label} found. Shortest hop path: ${pathStr}`;
+      updateInspector({ queue, order });
       render();
       return;
     }
@@ -771,7 +1129,12 @@ async function runBFS(runId, startId) {
 
         if (edge) edge.state = "active";
         setNodeVisual(vNode, "visiting");
-        await step(runId, `BFS: Discovered ${vNode.label} from ${uNode.label}.`, 0.75);
+        await step(
+          runId,
+          `BFS: Discovered ${vNode.label} from ${uNode.label}.`,
+          0.75,
+          { queue, order }
+        );
         if (edge) edge.state = "relaxed";
       }
     }
@@ -779,6 +1142,7 @@ async function runBFS(runId, startId) {
     setNodeVisual(uNode, "visited");
   }
 
+  updateInspector({ queue, order });
   if (endNodeId !== null) {
     statusBar.textContent = `BFS complete. Target ${graph.getNodeById(endNodeId).label} is unreachable from ${graph.getNodeById(startId).label}.`;
   } else {
@@ -793,43 +1157,59 @@ async function runDFS(runId, startId) {
   const visited = new Set();
   const parentNode = new Map();
   const parentEdge = new Map();
+  const callStack = [];
   const order = [];
   let foundTarget = false;
 
   async function dfsVisit(u) {
     if (foundTarget) return;
     visited.add(u);
+    callStack.push(u);
     const uNode = graph.getNodeById(u);
     order.push(uNode.label);
 
     setNodeVisual(uNode, "visiting");
-    await step(runId, `DFS: Exploring ${uNode.label}. Visited order: ${order.join(" → ")}`);
+    await step(
+      runId,
+      `DFS: Exploring ${uNode.label}. Visited order: ${order.join(" → ")}`,
+      1,
+      { stack: callStack, order }
+    );
 
     if (endNodeId !== null && u === endNodeId) {
       foundTarget = true;
+      callStack.pop();
       return;
     }
 
     for (const { to: v, edgeId } of adj.get(u)) {
-      if (foundTarget) return;
+      if (foundTarget) break;
       if (!visited.has(v)) {
         const edge = graph.getEdgeById(edgeId);
         parentNode.set(v, u);
         parentEdge.set(v, edgeId);
 
         if (edge) edge.state = "active";
-        await step(runId, `DFS: Traversing edge ${uNode.label} → ${graph.getNodeById(v).label}.`, 0.7);
+        await step(
+          runId,
+          `DFS: Traversing edge ${uNode.label} → ${graph.getNodeById(v).label}.`,
+          0.7,
+          { stack: callStack, order }
+        );
         if (edge) edge.state = "relaxed";
 
         await dfsVisit(v);
       }
     }
 
+    callStack.pop();
     setNodeVisual(uNode, "visited");
+    updateInspector({ stack: callStack, order });
   }
 
   await dfsVisit(startId);
 
+  updateInspector({ stack: [], order });
   if (foundTarget) {
     const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
     statusBar.textContent = `DFS complete! Target ${graph.getNodeById(endNodeId).label} found. Path: ${pathStr}`;
@@ -855,6 +1235,11 @@ async function runDijkstra(runId, startId) {
   const settled = new Set();
   const pq = new MinHeap();
 
+  const getActiveHeapItems = () =>
+    [...pq.heap]
+      .filter((item) => !settled.has(item.nodeId) && item.key === dist.get(item.nodeId))
+      .sort((a, b) => a.key - b.key);
+
   for (const node of graph.nodes) {
     dist.set(node.id, Infinity);
     node.distance = Infinity;
@@ -864,7 +1249,12 @@ async function runDijkstra(runId, startId) {
   graph.getNodeById(startId).distance = 0;
   pq.push({ key: 0, nodeId: startId });
 
-  await step(runId, `Dijkstra: Initialized distances. Start ${graph.getNodeById(startId).label} = 0.`);
+  await step(
+    runId,
+    `Dijkstra: Initialized distances. Start ${graph.getNodeById(startId).label} = 0.`,
+    1,
+    { pqItems: getActiveHeapItems(), dist, parentNode, activeNodeId: startId }
+  );
 
   while (!pq.isEmpty()) {
     const { key: d, nodeId: u } = pq.pop();
@@ -873,11 +1263,17 @@ async function runDijkstra(runId, startId) {
     settled.add(u);
     const uNode = graph.getNodeById(u);
     setNodeVisual(uNode, "visiting");
-    await step(runId, `Dijkstra: Popped ${uNode.label} (dist = ${d}). Checking outgoing edges...`);
+    await step(
+      runId,
+      `Dijkstra: Popped ${uNode.label} (dist = ${d}). Checking outgoing edges...`,
+      1,
+      { pqItems: getActiveHeapItems(), dist, parentNode, activeNodeId: u }
+    );
 
     if (endNodeId !== null && u === endNodeId) {
       const pathStr = await highlightPath(runId, parentNode, parentEdge, endNodeId);
       statusBar.textContent = `Dijkstra complete! Shortest path to ${uNode.label}: ${pathStr} (cost = ${d}).`;
+      updateInspector({ pqItems: getActiveHeapItems(), dist, parentNode, activeNodeId: null });
       render();
       return;
     }
@@ -893,7 +1289,8 @@ async function runDijkstra(runId, startId) {
       await step(
         runId,
         `Dijkstra: Checking ${uNode.label} → ${vNode.label} (${d} + ${weight} vs ${dist.get(v) === Infinity ? "∞" : dist.get(v)}).`,
-        0.7
+        0.7,
+        { pqItems: getActiveHeapItems(), dist, parentNode, activeNodeId: v }
       );
 
       const candidate = d + weight;
@@ -906,7 +1303,12 @@ async function runDijkstra(runId, startId) {
 
         if (edge) edge.state = "relaxed";
         setNodeVisual(vNode, "visiting");
-        await step(runId, `Dijkstra: Relaxed ${vNode.label} → new dist = ${candidate}.`, 0.7);
+        await step(
+          runId,
+          `Dijkstra: Relaxed ${vNode.label} → new dist = ${candidate}.`,
+          0.7,
+          { pqItems: getActiveHeapItems(), dist, parentNode, activeNodeId: v }
+        );
       } else if (edge) {
         edge.state = prevEdgeState;
       }
@@ -915,6 +1317,7 @@ async function runDijkstra(runId, startId) {
     setNodeVisual(uNode, "visited");
   }
 
+  updateInspector({ pqItems: [], dist, parentNode, activeNodeId: null });
   if (endNodeId !== null) {
     const targetDist = dist.get(endNodeId);
     if (targetDist < Infinity) {
@@ -953,9 +1356,15 @@ async function runBellmanFord(runId, startId) {
   }
 
   const V = graph.nodes.length;
-  await step(runId, `Bellman-Ford: Running up to ${V - 1} relaxation pass(es) over ${relaxEdges.length} directed edge(s).`);
+  const maxPasses = Math.max(0, V - 1);
+  await step(
+    runId,
+    `Bellman-Ford: Running up to ${maxPasses} relaxation pass(es) over ${relaxEdges.length} directed edge(s).`,
+    1,
+    { passInfo: `0 / ${maxPasses}`, dist, parentNode, activeNodeId: startId }
+  );
 
-  for (let pass = 1; pass <= V - 1; pass++) {
+  for (let pass = 1; pass <= maxPasses; pass++) {
     let updated = false;
 
     for (const item of relaxEdges) {
@@ -970,8 +1379,9 @@ async function runBellmanFord(runId, startId) {
       if (edge) edge.state = "active";
       await step(
         runId,
-        `Bellman-Ford (Pass ${pass}/${V - 1}): Testing ${uNode.label} → ${vNode.label} (w = ${item.weight}).`,
-        0.55
+        `Bellman-Ford (Pass ${pass}/${maxPasses}): Testing ${uNode.label} → ${vNode.label} (w = ${item.weight}).`,
+        0.55,
+        { passInfo: `Pass ${pass} / ${maxPasses}`, dist, parentNode, activeNodeId: item.to }
       );
 
       const candidate = uDist + item.weight;
@@ -986,8 +1396,9 @@ async function runBellmanFord(runId, startId) {
         setNodeVisual(vNode, "visited");
         await step(
           runId,
-          `Bellman-Ford (Pass ${pass}/${V - 1}): Relaxed ${vNode.label} to ${candidate}.`,
-          0.6
+          `Bellman-Ford (Pass ${pass}/${maxPasses}): Relaxed ${vNode.label} to ${candidate}.`,
+          0.6,
+          { passInfo: `Pass ${pass} / ${maxPasses}`, dist, parentNode, activeNodeId: item.to }
         );
       } else if (edge) {
         edge.state = prevEdgeState;
@@ -995,7 +1406,12 @@ async function runBellmanFord(runId, startId) {
     }
 
     if (!updated) {
-      await step(runId, `Bellman-Ford: Converged early on pass ${pass} (no distances changed).`, 0.8);
+      await step(
+        runId,
+        `Bellman-Ford: Converged early on pass ${pass} (no distances changed).`,
+        0.8,
+        { passInfo: `Converged (Pass ${pass})`, dist, parentNode, activeNodeId: null }
+      );
       break;
     }
   }
@@ -1013,10 +1429,12 @@ async function runBellmanFord(runId, startId) {
 
   if (negCycleEdges.length > 0) {
     statusBar.textContent = `Bellman-Ford: Negative-weight cycle detected (${negCycleEdges.join(", ")})! Shortest paths are undefined.`;
+    updateInspector({ passInfo: "Negative Cycle!", dist, parentNode, activeNodeId: null });
     render();
     return;
   }
 
+  updateInspector({ passInfo: "Complete", dist, parentNode, activeNodeId: null });
   if (endNodeId !== null) {
     const targetDist = dist.get(endNodeId);
     if (targetDist < Infinity) {
@@ -1046,11 +1464,22 @@ async function runPrim(runId, startId) {
   const adj = graph.getAdjacencyList(false, isWeighted);
   const inMST = new Set();
   const pq = new MinHeap();
+  const acceptedEdges = [];
   let totalWeight = 0;
   let edgesUsed = 0;
 
+  const getFrontierHeap = () =>
+    [...pq.heap]
+      .filter((item) => !inMST.has(item.nodeId))
+      .sort((a, b) => a.key - b.key);
+
   pq.push({ key: 0, nodeId: startId, edgeId: null });
-  await step(runId, `Prim's MST: Growing tree from ${graph.getNodeById(startId).label}.`);
+  await step(
+    runId,
+    `Prim's MST: Growing tree from ${graph.getNodeById(startId).label}.`,
+    1,
+    { edgesUsed, totalWeight, pqItems: getFrontierHeap(), acceptedEdges }
+  );
 
   while (!pq.isEmpty()) {
     const { key: weight, nodeId: u, edgeId } = pq.pop();
@@ -1060,7 +1489,12 @@ async function runPrim(runId, startId) {
     if (inMST.has(u)) {
       if (edge && edge.state !== "mst") {
         edge.state = "rejected";
-        await step(runId, `Prim's MST: Skipping edge to ${uNode.label} (already in MST, would form a cycle).`, 0.55);
+        await step(
+          runId,
+          `Prim's MST: Skipping edge to ${uNode.label} (already in MST, would form a cycle).`,
+          0.55,
+          { edgesUsed, totalWeight, pqItems: getFrontierHeap(), acceptedEdges }
+        );
       }
       continue;
     }
@@ -1072,9 +1506,22 @@ async function runPrim(runId, startId) {
       edge.state = "mst";
       totalWeight += weight;
       edgesUsed++;
-      await step(runId, `Prim's MST: Added ${uNode.label} via edge (weight = ${weight}). Total MST weight = ${totalWeight}.`);
+      const aLabel = graph.getNodeById(edge.from)?.label || "?";
+      const bLabel = graph.getNodeById(edge.to)?.label || "?";
+      acceptedEdges.push(`${aLabel}—${bLabel} (${weight})`);
+      await step(
+        runId,
+        `Prim's MST: Added ${uNode.label} via edge (weight = ${weight}). Total MST weight = ${totalWeight}.`,
+        1,
+        { edgesUsed, totalWeight, pqItems: getFrontierHeap(), acceptedEdges }
+      );
     } else {
-      await step(runId, `Prim's MST: Seeded MST with start node ${uNode.label}.`);
+      await step(
+        runId,
+        `Prim's MST: Seeded MST with start node ${uNode.label}.`,
+        1,
+        { edgesUsed, totalWeight, pqItems: getFrontierHeap(), acceptedEdges }
+      );
     }
 
     setNodeVisual(uNode, "visited", true, false);
@@ -1088,9 +1535,11 @@ async function runPrim(runId, startId) {
         pq.push({ key: neighbor.weight, nodeId: neighbor.to, edgeId: neighbor.edgeId });
       }
     }
+    updateInspector({ edgesUsed, totalWeight, pqItems: getFrontierHeap(), acceptedEdges });
     render();
   }
 
+  updateInspector({ edgesUsed, totalWeight, pqItems: [], acceptedEdges });
   const note =
     inMST.size < graph.nodes.length
       ? ` (Graph is disconnected: covered ${inMST.size}/${graph.nodes.length} nodes.)`
@@ -1121,7 +1570,12 @@ async function runKruskal(runId) {
   let edgesUsed = 0;
   const maxEdges = Math.max(0, graph.nodes.length - 1);
 
-  await step(runId, `Kruskal's MST: Sorted ${sortedEdges.length} edge(s) by ascending weight.`);
+  await step(
+    runId,
+    `Kruskal's MST: Sorted ${sortedEdges.length} edge(s) by ascending weight.`,
+    1,
+    { edgesUsed, totalWeight, sortedEdges }
+  );
 
   for (const edge of sortedEdges) {
     if (edgesUsed === maxEdges) break;
@@ -1131,7 +1585,12 @@ async function runKruskal(runId) {
     const weight = isWeighted ? edge.weight : 1;
 
     edge.state = "active";
-    await step(runId, `Kruskal's MST: Testing edge ${uNode.label} — ${vNode.label} (weight = ${weight}).`, 0.75);
+    await step(
+      runId,
+      `Kruskal's MST: Testing edge ${uNode.label} — ${vNode.label} (weight = ${weight}).`,
+      0.75,
+      { edgesUsed, totalWeight, sortedEdges }
+    );
 
     if (dsu.union(edge.from, edge.to)) {
       edge.state = "mst";
@@ -1139,13 +1598,24 @@ async function runKruskal(runId) {
       setNodeVisual(vNode, "visited", false, false);
       totalWeight += weight;
       edgesUsed++;
-      await step(runId, `Kruskal's MST: Accepted ${uNode.label} — ${vNode.label}. Total MST weight = ${totalWeight}.`);
+      await step(
+        runId,
+        `Kruskal's MST: Accepted ${uNode.label} — ${vNode.label}. Total MST weight = ${totalWeight}.`,
+        1,
+        { edgesUsed, totalWeight, sortedEdges }
+      );
     } else {
       edge.state = "rejected";
-      await step(runId, `Kruskal's MST: Rejected ${uNode.label} — ${vNode.label} (creates a cycle).`, 0.65);
+      await step(
+        runId,
+        `Kruskal's MST: Rejected ${uNode.label} — ${vNode.label} (creates a cycle).`,
+        0.65,
+        { edgesUsed, totalWeight, sortedEdges }
+      );
     }
   }
 
+  updateInspector({ edgesUsed, totalWeight, sortedEdges });
   const note =
     edgesUsed < maxEdges
       ? ` (Graph is disconnected: built a Minimum Spanning Forest with ${edgesUsed} edge(s).)`
@@ -1196,10 +1666,14 @@ async function startVisualization() {
         await runKruskal(runId);
         break;
     }
+    if (runId === activeRunId) {
+      setRunBadge("done");
+    }
   } catch (err) {
     if (!(err instanceof RunCancelledError)) {
       console.error(err);
       statusBar.textContent = "An unexpected error occurred during visualization.";
+      setRunBadge("stopped");
     }
   } finally {
     if (runId === activeRunId) {
@@ -1212,12 +1686,16 @@ async function startVisualization() {
 // Canvas Mouse & Keyboard Interactions
 // ==========================================
 function updateCursor(x, y) {
-  if (isRunning) {
-    canvas.style.cursor = "default";
+  if (isPanning || draggingNode) {
+    canvas.style.cursor = "grabbing";
     return;
   }
-  if (draggingNode) {
-    canvas.style.cursor = "grabbing";
+  if (currentMode === "pan") {
+    canvas.style.cursor = "grab";
+    return;
+  }
+  if (isRunning) {
+    canvas.style.cursor = "default";
     return;
   }
 
@@ -1235,9 +1713,11 @@ function updateCursor(x, y) {
 }
 
 canvas.addEventListener("mousedown", (e) => {
-  if (isRunning) return;
+  if (isRunning && currentMode !== "pan") return;
 
-  const { x, y } = getCanvasCoords(e);
+  const screen = getScreenCoords(e);
+  const x = screen.x - panOffset.x;
+  const y = screen.y - panOffset.y;
   const clickedNode = getNodeAt(x, y);
 
   if (e.button === 2) {
@@ -1250,6 +1730,16 @@ canvas.addEventListener("mousedown", (e) => {
 
   if (e.button !== 0) return;
 
+  if (currentMode === "pan") {
+    isPanning = true;
+    panStart = {
+      x: screen.x - panOffset.x,
+      y: screen.y - panOffset.y
+    };
+    canvas.style.cursor = "grabbing";
+    return;
+  }
+
   if (currentMode === "add-node") {
     const tooClose = graph.nodes.some(
       (n) => Math.hypot(x - n.x, y - n.y) < NODE_RADIUS * 2.4
@@ -1260,10 +1750,12 @@ canvas.addEventListener("mousedown", (e) => {
     }
 
     graph.resetVisualStates();
+    setRunBadge("idle");
     const newNode = graph.addNode(x, y);
     if (startNodeId === null) {
       setStartNode(newNode);
     } else {
+      updateInspector();
       statusBar.textContent = `Added node ${newNode.label}.`;
     }
     render();
@@ -1304,6 +1796,7 @@ canvas.addEventListener("mousedown", (e) => {
     }
 
     graph.resetVisualStates();
+    setRunBadge("idle");
     const result = graph.addEdge(edgeStartNode.id, clickedNode.id, weight, isDirected);
     const arrow = isDirected ? "→" : "—";
     const weightText = isWeighted ? ` (weight ${weight})` : "";
@@ -1311,6 +1804,7 @@ canvas.addEventListener("mousedown", (e) => {
       ? `Updated edge ${edgeStartNode.label} ${arrow} ${clickedNode.label}${weightText}.`
       : `Connected ${edgeStartNode.label} ${arrow} ${clickedNode.label}${weightText}.`;
     edgeStartNode = null;
+    updateInspector();
     render();
     return;
   }
@@ -1333,6 +1827,8 @@ canvas.addEventListener("mousedown", (e) => {
 
       graph.removeNode(clickedNode.id);
       graph.resetVisualStates();
+      setRunBadge("idle");
+      updateInspector();
       statusBar.textContent = `Deleted node ${clickedNode.label} and its connected edges.`;
       render();
       return;
@@ -1342,6 +1838,8 @@ canvas.addEventListener("mousedown", (e) => {
     if (clickedEdge) {
       graph.removeEdge(clickedEdge.id);
       graph.resetVisualStates();
+      setRunBadge("idle");
+      updateInspector();
       statusBar.textContent = "Deleted edge.";
       render();
     }
@@ -1359,16 +1857,31 @@ canvas.addEventListener("mousedown", (e) => {
 });
 
 canvas.addEventListener("mousemove", (e) => {
-  const { x, y } = getCanvasCoords(e);
+  const screen = getScreenCoords(e);
+  const x = screen.x - panOffset.x;
+  const y = screen.y - panOffset.y;
   mousePos = { x, y };
+
+  if (isPanning) {
+    panOffset.x = screen.x - panStart.x;
+    panOffset.y = screen.y - panStart.y;
+    updateGridBackground();
+    render();
+    return;
+  }
 
   if (draggingNode) {
     const padX = NODE_RADIUS + 4;
     const padTop = NODE_RADIUS + 26;
     const padBottom = NODE_RADIUS + 4;
 
-    draggingNode.x = Math.max(padX, Math.min(canvas.clientWidth - padX, x - dragOffset.x));
-    draggingNode.y = Math.max(padTop, Math.min(canvas.clientHeight - padBottom, y - dragOffset.y));
+    const minX = -panOffset.x + padX;
+    const maxX = -panOffset.x + canvas.clientWidth - padX;
+    const minY = -panOffset.y + padTop;
+    const maxY = -panOffset.y + canvas.clientHeight - padBottom;
+
+    draggingNode.x = Math.max(minX, Math.min(maxX, x - dragOffset.x));
+    draggingNode.y = Math.max(minY, Math.min(maxY, y - dragOffset.y));
     render();
     return;
   }
@@ -1381,6 +1894,10 @@ canvas.addEventListener("mousemove", (e) => {
 });
 
 window.addEventListener("mouseup", () => {
+  if (isPanning) {
+    isPanning = false;
+    updateCursor(mousePos.x, mousePos.y);
+  }
   if (draggingNode) {
     draggingNode = null;
     updateCursor(mousePos.x, mousePos.y);
@@ -1402,6 +1919,8 @@ canvas.addEventListener("dblclick", (e) => {
     if (newWeight !== null) {
       clickedEdge.weight = newWeight;
       graph.resetVisualStates();
+      setRunBadge("idle");
+      updateInspector();
       statusBar.textContent = `Updated edge weight to ${newWeight}.`;
       render();
     }
@@ -1436,12 +1955,13 @@ function resizeCanvas() {
 
 toolButtons.forEach((btn) => {
   btn.addEventListener("click", () => {
-    if (isRunning) return;
+    if (isRunning && btn.dataset.mode !== "pan") return;
     toolButtons.forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     currentMode = btn.dataset.mode;
     edgeStartNode = null;
     statusBar.textContent = modeMessages[currentMode];
+    updateCursor(mousePos.x, mousePos.y);
     render();
   });
 });
@@ -1459,6 +1979,7 @@ directionToggle.addEventListener("click", (e) => {
   isDirected = nextDirected;
   edgeStartNode = null;
   graph.resetVisualStates();
+  setRunBadge("idle");
 
   if (!isDirected) {
     const removed = graph.removeDuplicateUndirectedEdges();
@@ -1469,6 +1990,7 @@ directionToggle.addEventListener("click", (e) => {
   } else {
     statusBar.textContent = "Switched to Directed mode.";
   }
+  updateInspector();
   render();
 });
 
@@ -1484,7 +2006,17 @@ weightToggle.addEventListener("click", (e) => {
   btn.classList.add("active");
   isWeighted = nextWeighted;
   graph.resetVisualStates();
+  setRunBadge("idle");
+  updateInspector();
   statusBar.textContent = isWeighted ? "Switched to Weighted mode." : "Switched to Unweighted mode.";
+  render();
+});
+
+algorithmSelect.addEventListener("change", () => {
+  if (isRunning) return;
+  graph.resetVisualStates();
+  setRunBadge("idle");
+  updateInspector();
   render();
 });
 
@@ -1499,6 +2031,8 @@ runBtn.addEventListener("click", () => {
 resetVisBtn.addEventListener("click", () => {
   cancelActiveRun();
   graph.resetVisualStates();
+  setRunBadge("idle");
+  updateInspector();
   statusBar.textContent = "Reset visualization states.";
   render();
 });
@@ -1509,6 +2043,10 @@ clearBtn.addEventListener("click", () => {
   startNodeId = null;
   endNodeId = null;
   edgeStartNode = null;
+  panOffset = { x: 0, y: 0 };
+  updateGridBackground();
+  setRunBadge("idle");
+  updateInspector();
   statusBar.textContent = "Canvas cleared.";
   render();
 });
@@ -1516,25 +2054,59 @@ clearBtn.addEventListener("click", () => {
 window.addEventListener("resize", resizeCanvas);
 
 // ==========================================
-// Initial Sample Graph
+// Initial Sample Graph (10 Nodes: A - J)
 // ==========================================
 function loadSampleGraph() {
   graph.clear();
-  const n0 = graph.addNode(220, 180);
-  const n1 = graph.addNode(420, 120);
-  const n2 = graph.addNode(420, 280);
-  const n3 = graph.addNode(620, 200);
+  panOffset = { x: 0, y: 0 };
+  updateGridBackground();
+
+  const n0 = graph.addNode(100, 230); // A (Start)
+  const n1 = graph.addNode(230, 120); // B
+  const n2 = graph.addNode(230, 340); // C
+  const n3 = graph.addNode(380, 90);  // D
+  const n4 = graph.addNode(380, 230); // E
+  const n5 = graph.addNode(380, 370); // F
+  const n6 = graph.addNode(540, 120); // G
+  const n7 = graph.addNode(540, 250); // H
+  const n8 = graph.addNode(540, 370); // I
+  const n9 = graph.addNode(690, 230); // J (End)
 
   setStartNode(n0);
-  toggleEndNode(n3);
+  toggleEndNode(n9);
 
+  // Layer 1 -> Layer 2
   graph.addEdge(n0.id, n1.id, 4, true);
-  graph.addEdge(n0.id, n2.id, 2, true);
-  graph.addEdge(n2.id, n1.id, 5, true);
-  graph.addEdge(n1.id, n2.id, -3, true);
-  graph.addEdge(n1.id, n3.id, 5, true);
-  graph.addEdge(n2.id, n3.id, 6, true);
+  graph.addEdge(n0.id, n2.id, 3, true);
 
+  // Layer 2 -> Layer 3
+  graph.addEdge(n1.id, n3.id, 5, true);
+  graph.addEdge(n1.id, n4.id, 6, true);
+  graph.addEdge(n2.id, n4.id, 2, true);
+  graph.addEdge(n2.id, n5.id, 7, true);
+
+  // Opposing edges between D and E (tests curved edges & Bellman-Ford relaxation)
+  graph.addEdge(n3.id, n4.id, 4, true);
+  graph.addEdge(n4.id, n3.id, -2, true);
+
+  // Layer 3 -> Layer 4
+  graph.addEdge(n3.id, n6.id, 3, true);
+  graph.addEdge(n4.id, n6.id, 6, true);
+  graph.addEdge(n4.id, n7.id, 4, true);
+  graph.addEdge(n5.id, n7.id, 2, true);
+  graph.addEdge(n5.id, n8.id, 3, true);
+
+  // Cross-links in Layer 4
+  graph.addEdge(n6.id, n7.id, 2, true);
+  graph.addEdge(n7.id, n8.id, 5, true);
+
+  // Layer 4 -> Layer 5 (Target J)
+  graph.addEdge(n6.id, n9.id, 4, true);
+  graph.addEdge(n7.id, n9.id, 6, true);
+  graph.addEdge(n8.id, n9.id, 3, true);
+
+  setRunBadge("idle");
+  updateInspector();
   statusBar.textContent = modeMessages[currentMode];
   render();
 }
