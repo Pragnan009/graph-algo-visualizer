@@ -103,6 +103,4 @@ Use a modern browser with support for:
 - JavaScript `async`/`await`
 - `CanvasRenderingContext2D.roundRect()`
 
-## License
 
-No license has been specified for this repository.
